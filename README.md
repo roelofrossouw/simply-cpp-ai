@@ -141,6 +141,23 @@ if (!embeddings.empty()) {
 
 Face JSON and file persistence store only the feature vector; the optional image is transient and omitted. This keeps serialized records lightweight and suitable for a database. `face::from_json()` and `face::load()` restore feature-only faces. Similarity is available through `similarity()` or `operator^`.
 
+#### How far a face can be trusted
+
+After a `detect()`, `details()` tells, for each face in the same order, how big it is, how sure the detector was, how sharp and how turned it is: a small, blurred or side-on face gives features that match the same person less well. `largest()` is the biggest face's index (a portrait's sitter, say).
+
+```cpp
+const auto faces = detector.detect("driver.jpg", false);
+if (const auto biggest = detector.largest()) {
+    const auto &face = faces[*biggest];
+    const sc::ai::face_details look = detector.details()[*biggest];
+    // look.box (pixels), look.score (percent), look.landmarks (eyes, nose, mouth corners),
+    // look.sharpness (variance of the Laplacian on the aligned 112 x 112 face: under about 50 is blurred),
+    // look.yaw and look.pitch (degrees, 0 facing the camera), look.frontal() (both within 25 degrees)
+}
+```
+
+Yaw and pitch are estimated from the five landmarks alone (`sc::ai::head_pose()`), with the roll taken out first: plus yaw has the nose to the image's right, plus pitch the head down. They are rough, good for telling a frontal face from a half or full profile; in full profile the pitch means little.
+
 ## Demo
 
 `sc-ai-demo` runs YOLO object detection on a photo and lists what it found:

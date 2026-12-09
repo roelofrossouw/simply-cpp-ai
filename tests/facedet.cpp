@@ -1,5 +1,9 @@
 #include <sc/core/sc.h>
 #include <sc/ai/facedetector.h>
+#include <opencv2/imgproc.hpp>
+#include <opencv2/core.hpp>
+#include <opencv2/imgcodecs.hpp>
+#include <cmath>
 
 using namespace std;
 namespace fs = filesystem;
@@ -66,6 +70,87 @@ int main() {
         cout << checked << " photos' boxes checked" << endl;
         if (checked == 0) {
             cout << "FAILED: no face found in resource/val2017 to check boxes() with" << endl;
+            return 1;
+        }
+    }
+    // details(): one for each face, matching boxes(); a frontal face's pose near 0, a mirrored copy's yaw the other way;
+    // a blurred copy less sharp. head_pose() on the ArcFace template itself is frontal.
+    {
+        const std::array<sc::point, 5> frontal{{{38.2946, 51.6963}, {73.5318, 51.5014}, {56.0252, 71.7366}, {41.5493, 92.3655}, {70.7299, 92.2041}}};
+        const auto [yaw, pitch] = sc::ai::head_pose(frontal);
+        cout << "Template: yaw " << yaw << ", pitch " << pitch << endl;
+        if (std::abs(yaw) > 2 || std::abs(pitch) > 2) {
+            cout << "FAILED: the ArcFace template isn't frontal" << endl;
+            return 1;
+        }
+        auto turned = frontal;
+        turned[2] = {66, 71.7366}; // the nose 10 px to the right: turned about 30 degrees
+        if (const auto [y, p] = sc::ai::head_pose(turned); y < 20 || y > 40) {
+            cout << "FAILED: a nose 10 px to the right gives yaw " << y << endl;
+            return 1;
+        }
+        sc::ai::facedetector detailed;
+        int checked = 0;
+        for (const auto &file: fs::directory_iterator("resource/val2017")) {
+            if (file.path().extension() != ".jpg") continue;
+            const sc::image::picture photo{file.path().string()};
+            const auto faces = detailed.detect(photo, false);
+            const auto details = detailed.details();
+            const auto boxes = detailed.boxes();
+            if (details.size() != faces.size()) {
+                cout << "FAILED: " << details.size() << " details for " << faces.size() << " faces" << endl;
+                return 1;
+            }
+            if (faces.empty()) continue;
+            const auto largest = detailed.largest();
+            if (!largest || *largest >= faces.size()) {
+                cout << "FAILED: no largest face" << endl;
+                return 1;
+            }
+            const auto &d = details[*largest];
+            if (d.box.width() != boxes[*largest].width() || double(d.score) < 50 || d.sharpness <= 0) {
+                cout << "FAILED: details don't match: score " << double(d.score) << ", sharpness " << d.sharpness << endl;
+                return 1;
+            }
+            for (const auto &l: d.landmarks)
+                if (l.x() < d.box.left() - d.box.width() || l.x() > d.box.right() + d.box.width()) {
+                    cout << "FAILED: a landmark far outside its box" << endl;
+                    return 1;
+                }
+            cout << file.path().filename().string() << ": " << d.box.width() << "x" << d.box.height() << " score " << double(d.score)
+                 << " sharpness " << d.sharpness << " yaw " << d.yaw << " pitch " << d.pitch << (d.frontal() ? " frontal" : "") << endl;
+            if (d.box.height() >= 60) {
+                // Mirrored: the yaw turns round
+                const auto original = cv::imread(file.path().string());
+                cv::Mat flipped, smeared;
+                cv::flip(original, flipped, 1);
+                const auto mirrored_file = fs::temp_directory_path() / "sc-ai-facedet-mirrored.png";
+                cv::imwrite(mirrored_file.string(), flipped);
+                (void) detailed.detect(mirrored_file, false);
+                fs::remove(mirrored_file);
+                if (const auto m = detailed.largest(); m && std::abs(d.yaw) > 10) {
+                    const double other = detailed.details()[*m].yaw;
+                    if (other * d.yaw > 0) {
+                        cout << "FAILED: the mirrored face's yaw (" << other << ") isn't the other way" << endl;
+                        return 1;
+                    }
+                }
+                // Blurred: less sharp
+                cv::GaussianBlur(original, smeared, cv::Size{0, 0}, 3);
+                const auto blurred_file = fs::temp_directory_path() / "sc-ai-facedet-blurred.png";
+                cv::imwrite(blurred_file.string(), smeared);
+                (void) detailed.detect(blurred_file, false);
+                fs::remove(blurred_file);
+                if (const auto b = detailed.largest(); b && detailed.details()[*b].sharpness >= d.sharpness) {
+                    cout << "FAILED: a blurred copy isn't less sharp" << endl;
+                    return 1;
+                }
+            }
+            ++checked;
+        }
+        cout << checked << " photos' details checked" << endl;
+        if (checked == 0) {
+            cout << "FAILED: no face to check details() with" << endl;
             return 1;
         }
     }

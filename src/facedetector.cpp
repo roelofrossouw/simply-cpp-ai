@@ -1,5 +1,11 @@
 #include <sc/ai/facedetector.h>
 #include <sc/ai/onnx.h>
+#include <sc/image/image_quality.h>
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <utility>
+#include <numbers>
 #include <optional>
 #include <stdexcept>
 
@@ -159,6 +165,7 @@ namespace sc::ai {
                         continue;
                     }
                     kept.push_back(detection);
+                    sharpness_.push_back(sharpness_of(aligned_face));
                 }
                 detections = std::move(kept);
                 return result;
@@ -169,8 +176,16 @@ namespace sc::ai {
                 return run(input, include_face_images);
             }
 
+            // The variance of the Laplacian over the whole aligned face (one cell, no scaling: it is 112 x 112).
+            static double sharpness_of(const image::picture &aligned_face) {
+                image::quality::limits whole;
+                whole.grid_columns = whole.grid_rows = 1;
+                return image::quality::of(aligned_face, whole).sharpness;
+            }
+
             vector<face> run(const image::picture &source, const bool include_face_images) {
                 detections.clear();
+                sharpness_.clear();
                 if (source.empty()) throw invalid_argument{"Cannot detect faces in an empty image"};
                 original = source;
                 image::picture input{*original};
@@ -205,9 +220,31 @@ namespace sc::ai {
                 return out;
             }
 
+            [[nodiscard]] point to_image(const point &p) const {
+                return {(p.x() - padding_.width()) / scale_, (p.y() - padding_.height()) / scale_};
+            }
+
+            [[nodiscard]] vector<face_details> details() const {
+                vector<face_details> out;
+                if (scale_ <= 0) return out;
+                const auto boxes = this->boxes();
+                for (size_t i = 0; i < detections.size(); ++i) {
+                    face_details each;
+                    each.box = boxes[i];
+                    each.score = detections[i].score;
+                    each.score.decimals(1);
+                    for (size_t l = 0; l < each.landmarks.size(); ++l) each.landmarks[l] = to_image(detections[i].landmarks[l]);
+                    each.sharpness = sharpness_[i];
+                    std::tie(each.yaw, each.pitch) = head_pose(each.landmarks);
+                    out.push_back(each);
+                }
+                return out;
+            }
+
             onnx detector;
             onnx extractor;
             vector<detection> detections;
+            vector<double> sharpness_; // each kept detection's aligned face's
             optional<image::picture> original;
             size_i padding_{0, 0};
             double scale_ = 0;
@@ -216,6 +253,44 @@ namespace sc::ai {
             float threshold_{0.6f};
             size_t max_faces_{2};
         };
+    }
+
+    bool face_details::frontal(const double within) const {
+        return std::abs(yaw) <= within && std::abs(pitch) <= within;
+    }
+
+    std::pair<double, double> head_pose(const std::array<point, 5> &landmarks) {
+        // Turn the points about the eyes' midpoint so the eyes are level (no roll).
+        const point &left_eye = landmarks[0], &right_eye = landmarks[1];
+        const double ex = right_eye.x() - left_eye.x(), ey = right_eye.y() - left_eye.y();
+        const double eye_distance = std::hypot(ex, ey);
+        if (eye_distance <= 0) return {std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::quiet_NaN()};
+        const double c = ex / eye_distance, s = ey / eye_distance;
+        const double mx = (left_eye.x() + right_eye.x()) / 2, my = (left_eye.y() + right_eye.y()) / 2;
+        const auto level = [&](const point &p) {
+            const double x = p.x() - mx, y = p.y() - my;
+            return std::pair{x * c + y * s, -x * s + y * c};
+        };
+        const auto [nose_x, nose_y] = level(landmarks[2]);
+        const auto [left_mouth_x, left_mouth_y] = level(landmarks[3]);
+        const auto [right_mouth_x, right_mouth_y] = level(landmarks[4]);
+        const double mouth_x = (left_mouth_x + right_mouth_x) / 2, mouth_y = (left_mouth_y + right_mouth_y) / 2;
+        // A face's nose tip stands about half the eyes' distance in front of the eyes and mouth, and the
+        // mouth is about 1.15 eye distances below the eyes. Turned by an angle, the nose moves sideways
+        // (or up and down) by depth x sin, while the face's own lengths shrink by cos: tan(angle) is the
+        // nose's offset from where a frontal face has it, over the depth.
+        constexpr double depth = 0.5;                    // the nose, in eye distances
+        constexpr double frontal_nose_height = 0.495;    // the nose's height between the eyes (0) and the mouth (1), facing the camera (ArcFace template)
+        constexpr double degrees = 180 / std::numbers::pi;
+        const double sideways = nose_x - mouth_x / 2; // from the line through the eyes' and the mouth's middles, at about the nose's height
+        const double yaw = std::atan2(sideways / eye_distance, depth) * degrees;
+        double pitch = std::numeric_limits<double>::quiet_NaN();
+        if (mouth_y > 0) {
+            const double height = nose_y / mouth_y - frontal_nose_height;
+            // The eyes' distance doesn't change with the pitch, so the nose's offset over its depth is the sine.
+            pitch = std::asin(std::clamp(height * mouth_y / eye_distance / depth, -1.0, 1.0)) * degrees;
+        }
+        return {yaw, pitch};
     }
 
     facedetector::facedetector(const int gpu) : impl(std::make_unique<impl::face_impl>(gpu)) {
@@ -253,5 +328,17 @@ namespace sc::ai {
 
     vector<rect> facedetector::boxes() const {
         return impl->boxes();
+    }
+
+    vector<face_details> facedetector::details() const {
+        return impl->details();
+    }
+
+    optional<size_t> facedetector::largest() const {
+        const auto boxes = impl->boxes();
+        optional<size_t> best;
+        for (size_t i = 0; i < boxes.size(); ++i)
+            if (!best || boxes[i].width() * boxes[i].height() > boxes[*best].width() * boxes[*best].height()) best = i;
+        return best;
     }
 } // namespace sc
