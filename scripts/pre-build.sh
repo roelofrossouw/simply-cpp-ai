@@ -42,16 +42,10 @@ pushd /var/www/build/repo || exit
   # remove from every dist before re-including anywhere: reprepro refuses to
   # include a same-version file with different content into one dist while
   # another still references the old pool copy under that same version+name.
-  # jammy is no longer a default distribution (2026-11-18); the old jammy copy is still removed so
-  # it can't hold the pool file, but nothing is published there.
-  reprepro remove jammy simply-cpp-models
-  reprepro remove noble simply-cpp-models
+  # resolute is the only distribution: jammy's (2026-11-18) and noble's (2026-12-17) were removed from the
+  # repository, and reprepro fails (set -e) on a distribution it doesn't define, so they aren't named here.
   reprepro remove resolute simply-cpp-models
-  # noble deprecated 2026-12-17 (Roelof): resolute only by default; SC_DISTS="noble resolute" includes it there too.
-  # (Removed from noble above all the same, so the old copy can't hold the pool file.)
-  for dist in ${SC_DISTS:-resolute}; do
-    reprepro includedeb "$dist" "$model_file"
-  done
+  reprepro includedeb resolute "$model_file"
 popd || exit
 
 apt-get update
