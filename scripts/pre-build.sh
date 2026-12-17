@@ -47,8 +47,11 @@ pushd /var/www/build/repo || exit
   reprepro remove jammy simply-cpp-models
   reprepro remove noble simply-cpp-models
   reprepro remove resolute simply-cpp-models
-  reprepro includedeb noble "$model_file"
-  reprepro includedeb resolute "$model_file"
+  # noble deprecated 2026-12-17 (Roelof): resolute only by default; SC_DISTS="noble resolute" includes it there too.
+  # (Removed from noble above all the same, so the old copy can't hold the pool file.)
+  for dist in ${SC_DISTS:-resolute}; do
+    reprepro includedeb "$dist" "$model_file"
+  done
 popd || exit
 
 apt-get update
